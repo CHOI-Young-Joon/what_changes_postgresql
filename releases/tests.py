@@ -6,6 +6,7 @@ from unittest.mock import patch
 from urllib.error import URLError
 
 from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.contrib.auth import get_user_model
@@ -234,6 +235,7 @@ class ReleaseSyncCommandTests(TestCase):
 
 class SnapshotImmutabilityTests(TestCase):
     def setUp(self):
+        self.raw_html = '<div id="docContent"><h1>Release 18.4</h1><h2>Changes</h2><ul><li>Fix official behavior.</li></ul></div>'
         self.release = Release.objects.create(
             version="18.4",
             kind=Release.Kind.MINOR,
@@ -242,9 +244,9 @@ class SnapshotImmutabilityTests(TestCase):
         self.snapshot = SourceSnapshot.objects.create(
             release=self.release,
             source_url=self.release.source_url,
-            content_sha256=hashlib.sha256(b"official source").hexdigest(),
-            raw_html="official source",
-            extracted_text="official source",
+            content_sha256=hashlib.sha256(self.raw_html.encode("utf-8")).hexdigest(),
+            raw_html=self.raw_html,
+            extracted_text="Release 18.4 Changes Fix official behavior.",
             storage_path="postgresql/releases/18.4/source.html",
         )
 
@@ -253,7 +255,7 @@ class SnapshotImmutabilityTests(TestCase):
         with self.assertRaises(ValidationError):
             self.snapshot.save()
         self.snapshot.refresh_from_db()
-        self.assertEqual(self.snapshot.raw_html, "official source")
+        self.assertEqual(self.snapshot.raw_html, self.raw_html)
 
     def test_model_rejects_snapshot_deletion(self):
         with self.assertRaises(ValidationError):
@@ -274,7 +276,7 @@ class SnapshotImmutabilityTests(TestCase):
         with self.assertRaises(DatabaseError), transaction.atomic():
             SourceSnapshot.objects.filter(pk=self.snapshot.pk).update(raw_html="changed through queryset")
         self.snapshot.refresh_from_db()
-        self.assertEqual(self.snapshot.raw_html, "official source")
+        self.assertEqual(self.snapshot.raw_html, self.raw_html)
 
     def test_database_rejects_queryset_snapshot_deletion(self):
         if connection.vendor != "postgresql":
@@ -282,6 +284,43 @@ class SnapshotImmutabilityTests(TestCase):
         with self.assertRaises(DatabaseError), transaction.atomic():
             SourceSnapshot.objects.filter(pk=self.snapshot.pk).delete()
         self.assertTrue(SourceSnapshot.objects.filter(pk=self.snapshot.pk).exists())
+
+    def test_parse_and_classify_leave_original_snapshot_fields_unchanged(self):
+        original = {field: getattr(self.snapshot, field) for field in self.snapshot.immutable_fields}
+        call_command("parse_releases", "--release", "18.4", "--force")
+        call_command("classify_changes", "--force")
+        self.snapshot.refresh_from_db()
+        self.assertEqual(
+            {field: getattr(self.snapshot, field) for field in self.snapshot.immutable_fields},
+            original,
+        )
+
+    def test_snapshot_verification_detects_database_raw_html_mismatch(self):
+        temporary_directory = TemporaryDirectory()
+        self.addCleanup(temporary_directory.cleanup)
+        base_dir = Path(temporary_directory.name)
+        file_path = base_dir / "data" / "source_snapshots" / self.snapshot.storage_path
+        file_path.parent.mkdir(parents=True)
+        file_path.write_text(self.raw_html, encoding="utf-8")
+        with self.settings(BASE_DIR=base_dir):
+            call_command("verify_snapshots", stdout=StringIO())
+        mismatched_snapshot = SourceSnapshot.objects.create(
+            release=Release.objects.create(
+                version="18.3",
+                kind=Release.Kind.MINOR,
+                source_url="https://www.postgresql.org/docs/release/18.3/",
+            ),
+            source_url="https://www.postgresql.org/docs/release/18.3/",
+            content_sha256=hashlib.sha256(b"expected official source").hexdigest(),
+            raw_html="different database source",
+            extracted_text="different database source",
+            storage_path="postgresql/releases/18.3/source.html",
+        )
+        mismatched_file = base_dir / "data" / "source_snapshots" / mismatched_snapshot.storage_path
+        mismatched_file.parent.mkdir(parents=True, exist_ok=True)
+        mismatched_file.write_bytes(b"expected official source")
+        with self.settings(BASE_DIR=base_dir), self.assertRaises(CommandError):
+            call_command("verify_snapshots", stdout=StringIO())
 
 
 class ComparisonViewTests(TestCase):

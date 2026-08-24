@@ -10,6 +10,16 @@
 - 공개 포트: 웹 TCP 80만 `10.65.50.99`에 바인딩
 - PostgreSQL 5432와 Ollama 11434: 호스트에 공개하지 않음
 
+### 자동 수집 원본 검증
+
+일일 수집 스크립트는 기존 원본 검증 후 신규 자료를 수집하고, 수집 직후와 파싱·분류 완료 후 다시 전수 검증한다.
+
+```text
+verify → collect → verify → parse → classify → verify
+```
+
+`verify_snapshots`는 저장 파일, DB `content_sha256`, DB `raw_html`을 서로 대조한다. 어느 단계에서든 파일 누락이나 해시 불일치가 발견되면 작업이 즉시 실패하며 이후 파싱·분류를 실행하지 않는다.
+
 ## 2. 외부 백업 저장소 준비
 
 백업은 VM 루트 디스크와 `tmpfs`, `overlay`, `squashfs`를 기본적으로 거부한다. NFS, NAS 또는 별도 영구 디스크를 먼저 `/mnt/what-changes-backup` 등에 마운트한다.

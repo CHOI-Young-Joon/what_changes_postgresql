@@ -1133,8 +1133,35 @@ db/web: healthy
 
 남은 작업:
 
-- 파싱·분류 실행 전후 DB 원문과 파일 해시 불변 자동 검증.
 - 신규 원문 파일 생성 시 기존 파일 덮어쓰기 방지와 파일 권한 보호 검증.
+
+### 2026-08-24 / P05 / 파싱·분류 전후 원본 불변 자동 검증
+
+구현:
+
+- `verify_snapshots`를 저장 파일·DB SHA-256·DB `raw_html` 3방향 검증으로 확장.
+- 릴리스 원문과 버전 지원정보 원문을 모두 같은 방식으로 검사.
+- 일일 파이프라인을 `verify → collect → verify → parse → classify → verify` 순서로 변경.
+- 수집 직후 또는 파싱·분류 후 불일치가 발견되면 이후 단계를 실행하지 않도록 `set -eu` 유지.
+- 테스트 DB에서 강제 파싱·분류를 실행하고 모든 원본 필드가 동일한지 비교하는 회귀 테스트 추가.
+- DB 원문만 저장 SHA-256과 다른 경우를 검출하는 실패 테스트 추가.
+
+운영 검증:
+
+```text
+검증 전: 357 snapshots / DB hash mismatch 0 / file hash mismatch 0
+parse 18.4: parsed 0 / unchanged 1 / failed 0
+classify: discovered 0 / changed 0 / unchanged 0
+검증 후: 357 snapshots / DB hash mismatch 0 / file hash mismatch 0
+전후 total file bytes: 11,706,527 동일
+Django tests: 39 passed
+db/web: healthy
+```
+
+판정:
+
+- 파싱·분류 전후 원본 DB와 파일의 불변 자동 검증 완료.
+- AI 요약 전후에도 같은 검증을 통과하도록 P07 파이프라인에서 재사용해야 함.
 
 ## 4. AI 라우팅 결정 기록
 
