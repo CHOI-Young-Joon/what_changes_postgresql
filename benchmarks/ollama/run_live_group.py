@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import pathlib
+import socket
 import sys
 import time
 import urllib.request
@@ -110,7 +111,29 @@ TOPIC={group.title}
         "options": {"temperature": 0, "num_ctx": 4096, "num_predict": 384, "seed": 42},
     }
     started = time.monotonic()
-    api_result = post_json(f"{args.api}/api/generate", payload, args.timeout)
+    try:
+        api_result = post_json(f"{args.api}/api/generate", payload, args.timeout)
+    except (TimeoutError, socket.timeout) as exc:
+        wall_seconds = time.monotonic() - started
+        print(
+            json.dumps(
+                {
+                    "group": {
+                        "id": group.id,
+                        "category": group.category,
+                        "topic": group.topic_key,
+                        "source_item_ids": sorted(allowed_ids),
+                    },
+                    "model": args.model,
+                    "output": None,
+                    "validation_errors": [f"request timed out after {args.timeout} seconds"],
+                    "metrics": {"wall_seconds": round(wall_seconds, 3), "done_reason": "timeout"},
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 1
     wall_seconds = time.monotonic() - started
     try:
         output = json.loads(api_result.get("response", ""))
