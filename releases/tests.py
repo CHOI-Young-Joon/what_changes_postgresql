@@ -167,6 +167,9 @@ class ChangeClassificationTests(SimpleTestCase):
             "Documentation wording only": "other",
             "Fix failure to remove non-first table segments": "fixed",
             "Fix visibility of obsolete row versions": "fixed",
+            "Disallow restoring slots on standby servers. This prevents an invalid slot after promotion.": "fixed",
+            "Remove an unfinished state file after failing to write it. Previously it blocked later writes.": "fixed",
+            "Disallow use of a legacy syntax": "changed",
         }
         for text, expected in cases.items():
             with self.subTest(text=text):
