@@ -3,6 +3,24 @@ from django.core.exceptions import ValidationError
 from django.core.validators import FileExtensionValidator
 
 
+class ImmutableSnapshotMixin(models.Model):
+    immutable_fields = ()
+
+    class Meta:
+        abstract = True
+
+    def save(self, *args, **kwargs):
+        if self.pk:
+            stored = type(self).objects.only(*self.immutable_fields).get(pk=self.pk)
+            changed = [field for field in self.immutable_fields if getattr(stored, field) != getattr(self, field)]
+            if changed:
+                raise ValidationError(f"수집 원본 필드는 생성 후 변경할 수 없습니다: {', '.join(changed)}")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("수집 원본 스냅샷은 삭제할 수 없습니다.")
+
+
 def validate_logo_size(value):
     if value.size > 2 * 1024 * 1024:
         raise ValidationError("로고 파일은 2MB 이하여야 합니다.")
@@ -54,7 +72,21 @@ class Release(models.Model):
         return f"PostgreSQL {self.version}"
 
 
-class SourceSnapshot(models.Model):
+class SourceSnapshot(ImmutableSnapshotMixin):
+    immutable_fields = (
+        "release_id",
+        "source_url",
+        "http_status",
+        "content_type",
+        "etag",
+        "last_modified",
+        "content_sha256",
+        "raw_html",
+        "extracted_text",
+        "storage_path",
+        "fetched_at",
+    )
+
     release = models.ForeignKey(Release, on_delete=models.CASCADE, related_name="snapshots")
     source_url = models.URLField(max_length=500)
     http_status = models.PositiveSmallIntegerField(default=200)
@@ -133,7 +165,15 @@ class ChangeItem(models.Model):
         return f"{self.snapshot.release.version} / item {self.position}"
 
 
-class VersionSupportSnapshot(models.Model):
+class VersionSupportSnapshot(ImmutableSnapshotMixin):
+    immutable_fields = (
+        "source_url",
+        "content_sha256",
+        "raw_html",
+        "storage_path",
+        "fetched_at",
+    )
+
     source_url = models.URLField(max_length=500)
     content_sha256 = models.CharField(max_length=64, unique=True)
     raw_html = models.TextField()

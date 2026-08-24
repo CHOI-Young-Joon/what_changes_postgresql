@@ -1103,6 +1103,39 @@ DOCX: 3페이지 전부 한글·로고·한계 고지·링크·바닥글 배치 
 - `rock` 웹 superuser 생성 후 사용자가 비밀번호 변경 화면에서 직접 새 비밀번호 설정.
 - 서버에서 계정 활성·staff·superuser 상태와 임시 비밀번호 폐기를 확인.
 
+### 2026-08-24 / P05 / 수집 원본 DB 불변성 보호
+
+확인:
+
+- 운영 릴리스 351건, 전체 원문 스냅샷 357건, 현재 스냅샷 351건.
+- 과거 스냅샷 6건이 삭제되지 않고 보존돼 있음.
+- 저장 파일 누락 0건, 파일 SHA-256 불일치 0건, 현재 스냅샷 중복 0건.
+- 관리자 화면과 웹에는 원문 추가·수정·삭제 경로가 없음.
+
+구현:
+
+- `SourceSnapshot`과 `VersionSupportSnapshot` 원본 필드의 모델 수정 차단.
+- 원본 스냅샷의 모델 삭제 차단.
+- PostgreSQL trigger로 `QuerySet.update()`, `delete()`와 shell을 통한 우회 변경 차단.
+- `is_current`, `parser_version`, `parsed_at`, `parse_error` 처리 상태는 변경 가능하게 유지.
+- 상위 `Release` 관리자 화면에서도 삭제 권한 제거.
+
+검증:
+
+```text
+Migration: releases.0007_protect_source_snapshots OK
+Django tests: 37 passed
+운영 DB 우회 수정: blocked
+운영 원문 값: unchanged
+원문 파일 검증: 357 snapshots / missing 0 / hash mismatch 0
+db/web: healthy
+```
+
+남은 작업:
+
+- 파싱·분류 실행 전후 DB 원문과 파일 해시 불변 자동 검증.
+- 신규 원문 파일 생성 시 기존 파일 덮어쓰기 방지와 파일 권한 보호 검증.
+
 ## 4. AI 라우팅 결정 기록
 
 현재 확정 순서:

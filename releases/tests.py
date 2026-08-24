@@ -9,6 +9,7 @@ from django.core.management import call_command
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.contrib.auth import get_user_model
+from django.db import DatabaseError, connection, transaction
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from PIL import Image
@@ -229,6 +230,58 @@ class ReleaseSyncCommandTests(TestCase):
         self.assertEqual(job.failed_count, 1)
         self.assertTrue(SourceSnapshot.objects.filter(release__version="18.4").exists())
         self.assertFalse(SourceSnapshot.objects.filter(release__version="17.10").exists())
+
+
+class SnapshotImmutabilityTests(TestCase):
+    def setUp(self):
+        self.release = Release.objects.create(
+            version="18.4",
+            kind=Release.Kind.MINOR,
+            source_url="https://www.postgresql.org/docs/release/18.4/",
+        )
+        self.snapshot = SourceSnapshot.objects.create(
+            release=self.release,
+            source_url=self.release.source_url,
+            content_sha256=hashlib.sha256(b"official source").hexdigest(),
+            raw_html="official source",
+            extracted_text="official source",
+            storage_path="postgresql/releases/18.4/source.html",
+        )
+
+    def test_model_rejects_original_field_changes(self):
+        self.snapshot.raw_html = "changed source"
+        with self.assertRaises(ValidationError):
+            self.snapshot.save()
+        self.snapshot.refresh_from_db()
+        self.assertEqual(self.snapshot.raw_html, "official source")
+
+    def test_model_rejects_snapshot_deletion(self):
+        with self.assertRaises(ValidationError):
+            self.snapshot.delete()
+        self.assertTrue(SourceSnapshot.objects.filter(pk=self.snapshot.pk).exists())
+
+    def test_processing_status_fields_remain_mutable(self):
+        self.snapshot.parser_version = "test-parser"
+        self.snapshot.parse_error = "test state"
+        self.snapshot.save(update_fields=["parser_version", "parse_error"])
+        self.snapshot.refresh_from_db()
+        self.assertEqual(self.snapshot.parser_version, "test-parser")
+        self.assertEqual(self.snapshot.parse_error, "test state")
+
+    def test_database_rejects_queryset_original_field_update(self):
+        if connection.vendor != "postgresql":
+            self.skipTest("Database trigger is PostgreSQL-specific")
+        with self.assertRaises(DatabaseError), transaction.atomic():
+            SourceSnapshot.objects.filter(pk=self.snapshot.pk).update(raw_html="changed through queryset")
+        self.snapshot.refresh_from_db()
+        self.assertEqual(self.snapshot.raw_html, "official source")
+
+    def test_database_rejects_queryset_snapshot_deletion(self):
+        if connection.vendor != "postgresql":
+            self.skipTest("Database trigger is PostgreSQL-specific")
+        with self.assertRaises(DatabaseError), transaction.atomic():
+            SourceSnapshot.objects.filter(pk=self.snapshot.pk).delete()
+        self.assertTrue(SourceSnapshot.objects.filter(pk=self.snapshot.pk).exists())
 
 
 class ComparisonViewTests(TestCase):

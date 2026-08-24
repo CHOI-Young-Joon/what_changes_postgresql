@@ -29,6 +29,9 @@ class ReleaseAdmin(admin.ModelAdmin):
     search_fields = ("version", "source_url")
     readonly_fields = ("discovered_at", "updated_at")
 
+    def has_delete_permission(self, request, obj=None):
+        return False
+
 
 @admin.register(SourceSnapshot)
 class SourceSnapshotAdmin(admin.ModelAdmin):
