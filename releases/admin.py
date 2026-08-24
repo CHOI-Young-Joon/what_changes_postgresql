@@ -11,6 +11,9 @@ from .models import (
     Review,
     ReviewEvent,
     ReportProfile,
+    SummaryGroup,
+    SummaryGroupItem,
+    SummaryGroupingRun,
 )
 
 
@@ -220,3 +223,35 @@ class JobRunAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+
+class ReadOnlyGroupingAdmin(admin.ModelAdmin):
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(SummaryGroupingRun)
+class SummaryGroupingRunAdmin(ReadOnlyGroupingAdmin):
+    list_display = ("created_at", "from_version", "to_version", "grouping_version", "status", "source_item_count", "group_count")
+    list_filter = ("status", "grouping_version")
+    search_fields = ("from_version", "to_version", "source_digest")
+
+
+@admin.register(SummaryGroup)
+class SummaryGroupAdmin(ReadOnlyGroupingAdmin):
+    list_display = ("title", "category", "area", "importance", "source_item_count", "run")
+    list_filter = ("category", "area", "importance")
+    search_fields = ("title", "topic_key", "run__from_version", "run__to_version")
+
+
+@admin.register(SummaryGroupItem)
+class SummaryGroupItemAdmin(ReadOnlyGroupingAdmin):
+    list_display = ("group", "version", "item_position", "item_sha256")
+    list_filter = ("version", "group__category", "group__area")
+    search_fields = ("source_text", "item_sha256", "source_url")

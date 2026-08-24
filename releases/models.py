@@ -263,3 +263,69 @@ class JobRun(models.Model):
 
     def __str__(self):
         return f"{self.job_type} / {self.status} / {self.started_at:%Y-%m-%d %H:%M:%S}"
+
+
+class SummaryGroupingRun(models.Model):
+    from_version = models.CharField(max_length=32)
+    to_version = models.CharField(max_length=32)
+    grouping_version = models.CharField(max_length=32)
+    status = models.CharField(max_length=16, choices=JobRun.Status.choices, default=JobRun.Status.RUNNING)
+    source_item_count = models.PositiveIntegerField(default=0)
+    group_count = models.PositiveIntegerField(default=0)
+    source_digest = models.CharField(max_length=64, blank=True)
+    category_counts = models.JSONField(default=dict, blank=True)
+    area_counts = models.JSONField(default=dict, blank=True)
+    error = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.from_version} → {self.to_version} / {self.grouping_version} / {self.status}"
+
+
+class SummaryGroup(models.Model):
+    run = models.ForeignKey(SummaryGroupingRun, on_delete=models.CASCADE, related_name="groups")
+    category = models.CharField(max_length=16, choices=ChangeItem.ChangeType.choices)
+    area = models.CharField(max_length=64)
+    topic_key = models.CharField(max_length=120)
+    title = models.CharField(max_length=240)
+    importance = models.PositiveSmallIntegerField(default=1)
+    source_item_count = models.PositiveIntegerField(default=0)
+    versions = models.JSONField(default=list, blank=True)
+
+    class Meta:
+        ordering = ["-importance", "category", "area", "topic_key"]
+        constraints = [
+            models.UniqueConstraint(fields=["run", "category", "topic_key"], name="unique_run_category_topic")
+        ]
+
+    def __str__(self):
+        return f"{self.run.from_version} → {self.run.to_version} / {self.title}"
+
+
+class SummaryGroupItem(models.Model):
+    run = models.ForeignKey(SummaryGroupingRun, on_delete=models.CASCADE, related_name="group_items")
+    group = models.ForeignKey(SummaryGroup, on_delete=models.CASCADE, related_name="items")
+    change_item = models.ForeignKey(ChangeItem, null=True, on_delete=models.SET_NULL, related_name="summary_memberships")
+    source_snapshot = models.ForeignKey(SourceSnapshot, on_delete=models.PROTECT, related_name="summary_memberships")
+    item_position = models.PositiveIntegerField()
+    item_sha256 = models.CharField(max_length=64)
+    source_text = models.TextField()
+    version = models.CharField(max_length=32)
+    source_url = models.URLField(max_length=500)
+    position = models.PositiveIntegerField()
+
+    class Meta:
+        ordering = ["group_id", "position"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["run", "source_snapshot", "item_position"],
+                name="unique_grouping_run_source_item",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.group.title} / PostgreSQL {self.version} / item {self.item_position}"

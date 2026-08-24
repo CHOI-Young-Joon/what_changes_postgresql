@@ -2,6 +2,7 @@ from io import BytesIO, StringIO
 import hashlib
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.error import URLError
 
@@ -29,6 +30,7 @@ from .parser import extract_item_text, parse_release_document
 from .collector import FetchedDocument, RELEASE_INDEX_URL
 from .comparison import PostgreSQLVersion, versions_in_upgrade_range
 from .classifier import classify_change
+from .grouping import GROUPING_VERSION, classify_topic
 from .support import parse_version_support
 from .models import (
     ChangeItem,
@@ -39,6 +41,9 @@ from .models import (
     ReviewEvent,
     ReportProfile,
     SourceSnapshot,
+    SummaryGroup,
+    SummaryGroupItem,
+    SummaryGroupingRun,
     VersionSupport,
     VersionSupportSnapshot,
 )
@@ -321,6 +326,103 @@ class SnapshotImmutabilityTests(TestCase):
         mismatched_file.write_bytes(b"expected official source")
         with self.settings(BASE_DIR=base_dir), self.assertRaises(CommandError):
             call_command("verify_snapshots", stdout=StringIO())
+
+
+class SummaryGroupingCommandTests(TestCase):
+    def setUp(self):
+        self.from_release = self.create_release("17.0", Release.Kind.MAJOR, "2024-09-26")
+        self.to_release = self.create_release("18.0", Release.Kind.MAJOR, "2025-09-25")
+        self.create_item(self.to_release, 1, "Fix logical replication subscription synchronization failure", "fixed")
+        self.create_item(self.to_release, 2, "Fix logical replication slot cleanup after failure", "fixed")
+        self.create_item(self.to_release, 3, "Add support for improved B-tree index scans", "added")
+
+    @staticmethod
+    def create_release(version, kind, release_date):
+        release = Release.objects.create(
+            version=version,
+            kind=kind,
+            release_date=release_date,
+            source_url=f"https://www.postgresql.org/docs/release/{version}/",
+        )
+        raw_html = f'<div id="docContent"><h1>Release {version}</h1><h2>Changes</h2></div>'
+        snapshot = SourceSnapshot.objects.create(
+            release=release,
+            source_url=release.source_url,
+            content_sha256=hashlib.sha256(raw_html.encode("utf-8")).hexdigest(),
+            raw_html=raw_html,
+            extracted_text=f"Release {version} Changes",
+            storage_path=f"postgresql/releases/{version}/source.html",
+            parser_version="2",
+        )
+        ReleaseSection.objects.create(snapshot=snapshot, title="Changes", level=1, position=1)
+        return release
+
+    @staticmethod
+    def create_item(release, position, text, change_type):
+        snapshot = release.snapshots.get(is_current=True)
+        raw_html = f"<li>{text}</li>"
+        return ChangeItem.objects.create(
+            snapshot=snapshot,
+            section=snapshot.sections.get(position=1),
+            position=position,
+            item_sha256=hashlib.sha256(raw_html.encode("utf-8")).hexdigest(),
+            text=text,
+            raw_html=raw_html,
+            change_type=change_type,
+            classification_version="rules-2",
+        )
+
+    def test_groups_all_items_once_and_preserves_source_evidence(self):
+        snapshot = self.to_release.snapshots.get(is_current=True)
+        original = {field: getattr(snapshot, field) for field in snapshot.immutable_fields}
+        output = StringIO()
+        call_command("build_summary_groups", "--from-version", "17.0", "--to-version", "18.0", stdout=output)
+
+        run = SummaryGroupingRun.objects.get()
+        self.assertEqual(run.status, JobRun.Status.SUCCESS)
+        self.assertEqual(run.source_item_count, 3)
+        self.assertEqual(run.group_count, 2)
+        self.assertEqual(SummaryGroup.objects.filter(run=run, topic_key="logical_replication").get().source_item_count, 2)
+        self.assertEqual(SummaryGroupItem.objects.filter(run=run).count(), 3)
+        self.assertEqual(SummaryGroupItem.objects.filter(run=run).values("source_snapshot", "item_position").distinct().count(), 3)
+        self.assertTrue(all(item.source_url.startswith("https://www.postgresql.org/docs/release/") for item in run.group_items.all()))
+        self.assertIn('"status": "success"', output.getvalue())
+
+        snapshot.refresh_from_db()
+        self.assertEqual({field: getattr(snapshot, field) for field in snapshot.immutable_fields}, original)
+
+    def test_repeated_grouping_preserves_previous_run(self):
+        for _ in range(2):
+            call_command(
+                "build_summary_groups",
+                "--from-version",
+                "17.0",
+                "--to-version",
+                "18.0",
+                stdout=StringIO(),
+            )
+        self.assertEqual(SummaryGroupingRun.objects.count(), 2)
+        self.assertEqual(SummaryGroupItem.objects.count(), 6)
+
+
+class SummaryTopicRuleTests(SimpleTestCase):
+    @staticmethod
+    def item(text):
+        return SimpleNamespace(section=SimpleNamespace(title="Changes"), text=text)
+
+    def test_mixed_change_items_are_split_into_customer_topics(self):
+        cases = {
+            "Fix validation of COPY FORCE_NULL options": "copy",
+            "Fix race condition in committing a serializable transaction": "transactions_concurrency",
+            "Fix MERGE problems with concurrent updates": "merge_cte",
+            "Fix session-lifespan memory leaks in XMLSERIALIZE": "xml",
+            "Fix incorrect LLVM-generated code on ARM64 platforms": "build_platform",
+            "Avoid crash after an out-of-memory failure": "process_memory_stability",
+        }
+        self.assertEqual(GROUPING_VERSION, "rules-2")
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(classify_topic(self.item(text)).key, expected)
 
 
 class ComparisonViewTests(TestCase):
